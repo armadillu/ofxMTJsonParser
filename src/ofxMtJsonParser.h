@@ -15,6 +15,7 @@
 #include "ofxMtJsonParserUtils.h"
 #include "ofEvents.h"
 #include "ofEventUtils.h"
+#include <atomic>
 
 class ofxMtJsonParser: public ofThread{
 
@@ -102,7 +103,7 @@ protected:
 
 	vector<ParsedObject*> parsedObjects;
 	bool parsing = false;
-	bool shouldStartParsingInSubThreads; //var shared with thread
+	std::atomic<bool> shouldStartParsingInSubThreads{false};
 	ofJson userData; //holds any data the user wants to be able to get from within the thread
 };
 

@@ -10,6 +10,8 @@
 
 #include "ofMain.h"
 #include "ofThread.h"
+#include <atomic>
+#include <optional>
 
 class ParsedObject;
 
@@ -18,9 +20,10 @@ class ofxMtJsonParserThread: public ofThread{
 public:
 
 	struct Config{
-		int threadID;
-		int startIndex;
-		int endIndex;
+		int threadID = 0;
+		int startIndex = 0;
+		int endIndex = -1; // inclusive
+		std::optional<ofJson::iterator> startIterator; // precomputed for dictionary ranges
 	};
 
 	// We need you to intervene in 2 places, for 2 actions to take place //////////////////////////
@@ -77,7 +80,7 @@ protected:
 	std::vector<ParsedObject*> parsedObjects;
 
 	// SUBCLASS SHOULD UPDATE THIS AS IT PARSES ///////////////////////
-	int numParsedObjects;
+	std::atomic<int> numParsedObjects{0};
 
 	// TO BE USED BY SUBCLASS ////////////////////////////////////////
 	ofJson* json = nullptr;
@@ -90,7 +93,6 @@ protected:
 
 private:
 
-	int numObjectsToParse;
 	void threadedFunction();
 };
 

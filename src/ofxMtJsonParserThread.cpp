@@ -11,9 +11,9 @@
 #include "ofxMtJsonParsedObject.h"
 #include "ofxMtJsonParserUtils.h"
 #include "ofMain.h"
+#include <algorithm>
 
 ofxMtJsonParserThread::ofxMtJsonParserThread(){
-	numParsedObjects = 0;
 	json = NULL;
 	printMutex = NULL;
 };
@@ -29,6 +29,7 @@ void ofxMtJsonParserThread::startParsing(	ofJson * json_,
 	this->parseOneObject = parseOneObject;
 	json = json_;
 	config = config_;
+	numParsedObjects.store(0, std::memory_order_relaxed);
 	printMutex = printMutex_;
 	this->userData = userData;
 	startThread();
@@ -44,54 +45,43 @@ void ofxMtJsonParserThread::threadedFunction(){
 	pthread_setname_np("ofxMtJsonParserThread");
 	#endif
 
-	if(config.endIndex < 0 || config.startIndex < 0){ //no work to do for this thread!
+	const int count = getNumObjectsToParse();
+	if(count == 0){
 		ofSleepMillis(5); //we dont want the thread to die off too quickly as there's an issue in OF with ofThreads that die too fast
 		return;
 	}
-	numObjectsToParse = config.endIndex - config.startIndex;
-	//parseJsonSubsetThread();
-	int start = config.startIndex;
-	int end = config.endIndex;
+	const bool isArray = json->is_array();
+	const auto end = json->end();
+	auto it = config.startIterator.value_or(json->begin());
+	if(!config.startIterator){
+		if(isArray){
+			it += std::min(static_cast<std::size_t>(config.startIndex), json->size());
+		}else{
+			for(int i = 0; i < config.startIndex && it != end; ++i) ++it;
+		}
+	}
+
 	SingleObjectParseData arg;
 	arg.printMutex = printMutex;
-	const ofJson & jsonRef = *json;
-	bool isArray = jsonRef.is_array();
-	int c = 0;
-	//for( auto itr = jsonRef.begin(); itr != jsonRef.end(); itr++ ) {
-	for (auto& el : jsonRef.items()){
-		if(c >= start && c <= end){
+	for(int i = 0; i < count && it != end; ++i, ++it){
+		arg.threadID = config.threadID;
+		arg.objectID = isArray ? "obj_" + ofToString(config.startIndex + i) : it.key();
+		arg.jsonObj = &it.value();
+		arg.object = nullptr;
+		arg.userData = userData;
 
-			arg.threadID = config.threadID;
-			if(isArray){
-				arg.objectID = "obj_" + ofToString(c);
-				arg.jsonObj = (ofJson *) &(el.value());
-			}else{
-				arg.jsonObj = (ofJson *) &(el.value());
-				arg.objectID = el.key();
-			}
-
-			arg.object = nullptr; //user is supposed to create that object
-			arg.userData = userData;
-
-			try{
-				parseOneObject(arg);
-			}catch(const std::exception & e){
-				printMutex->lock();
-				ofLogError("ofxMtJsonParserThread") << e.what();
-				printMutex->unlock();
-			}
-
-			if(arg.object != nullptr){
-				parsedObjects.push_back(arg.object);
-				arg.object->setObjectUUID(arg.objectID); //we assign one unique object ID to that object
-			}
-			numParsedObjects = 1 + c - start;
-
+		try{
+			parseOneObject(arg);
+		}catch(const std::exception & e){
+			std::lock_guard<ofMutex> lock(*printMutex);
+			ofLogError("ofxMtJsonParserThread") << e.what();
 		}
-		if(c > end){
-			break;
+
+		if(arg.object != nullptr){
+			parsedObjects.push_back(arg.object);
+			arg.object->setObjectUUID(arg.objectID);
 		}
-		c++;
+		numParsedObjects.store(i + 1, std::memory_order_relaxed);
 	}
 	ofSleepMillis(5); //FIXME: this is here just to workaround an ofThread issue where some exceptions get thrown when thread life is very short
 }
@@ -106,26 +96,25 @@ void ofxMtJsonParserThread::threadedFunction(){
 
 
 int ofxMtJsonParserThread::getNumParsedObjects(){
-	return numParsedObjects;
+	return numParsedObjects.load(std::memory_order_relaxed);
 
 }
 
 
 int ofxMtJsonParserThread::getNumObjectsToParse(){
+	if(config.startIndex < 0 || config.endIndex < config.startIndex) return 0;
 	return config.endIndex - config.startIndex + 1;
 }
 
 
 int ofxMtJsonParserThread::getNumObjectsLeftToParse(){
-	return numObjectsToParse - numParsedObjects;
+	return getNumObjectsToParse() - getNumParsedObjects();
 }
 
 
 float ofxMtJsonParserThread::getPercentDone(){
-	if(numObjectsToParse == 0){
-		return 0.0;
-	}
-	return float(numParsedObjects - 1) / float(numObjectsToParse);
+	const int count = getNumObjectsToParse();
+	return count == 0 ? 0.0f : getNumParsedObjects() / float(count);
 }
 
 

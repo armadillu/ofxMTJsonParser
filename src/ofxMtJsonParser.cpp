@@ -7,6 +7,8 @@
 //
 
 #include "ofxMtJsonParser.h"
+#include <algorithm>
+#include <iterator>
 #include <utility>
 
 string ofxMtJsonParser::getDrawableState(){
@@ -110,7 +112,7 @@ void ofxMtJsonParser::downloadAndParse(const string & jsonURL_, const string & j
 	numThreads = ofClamp(numThreads_, 1, INT_MAX);
 	jsonDownloadDir = jsonDownloadDir_;
 	jsonURL = jsonURL_;
-	ofLogNotice("ofxMtJsonParser") << "Start download and parse of JSON '" << jsonURL << "' across " << numThreads << " threads.";
+	ofLogNotice("ofxMtJsonParser") << "Start download and parse of JSON '" << jsonURL << "' with up to " << numThreads << " threads.";
 	setState(DOWNLOADING_JSON);
 }
 
@@ -148,30 +150,27 @@ void ofxMtJsonParser::checkLocalJsonAndSplitWorkload(){ //this runs on a thread
 			if(args.objectArray->is_array() || args.objectArray->is_object() ){
 
 				numEntriesInJson = args.objectArray->size();
-				float numObjectsPerThread = numEntriesInJson / float(numThreads);
 				jsonObjArray = args.objectArray; //store a ptr to that json obj array structure
-				threadConfigs.resize(numThreads);
+				const int workerCount = std::min(numThreads, numEntriesInJson);
+				threadConfigs.resize(workerCount);
+				threads.reserve(workerCount);
 
-				for(int i = 0; i < numThreads; i++){
-
-					ofxMtJsonParserThread * pjt = new ofxMtJsonParserThread();
-					threads.push_back(pjt);
-
-					int start, end;
-					start = floor(i * numObjectsPerThread);
-
-					if (i < numThreads - 1){
-						end = floor((i+1) * numObjectsPerThread) - 1;
-					}else{ //special case for last core, int division might not be even
-						end = numEntriesInJson - 1;
+				const bool isObject = jsonObjArray->is_object();
+				auto nextObject = jsonObjArray->begin();
+				int start = 0;
+				for(int i = 0; i < workerCount; ++i){
+					const int end = static_cast<int>(static_cast<int64_t>(i + 1) * numEntriesInJson / workerCount);
+					auto & config = threadConfigs[i];
+					config.threadID = i;
+					config.startIndex = start;
+					config.endIndex = end - 1;
+					if(isObject){
+						config.startIterator = nextObject;
+						if(end < numEntriesInJson) std::advance(nextObject, end - start);
 					}
-					ofxMtJsonParserThread::Config tConfig;
-					tConfig.threadID = i;
-					tConfig.startIndex = start;
-					tConfig.endIndex = end;
-					threadConfigs[i] = tConfig;
+					threads.push_back(new ofxMtJsonParserThread());
+					start = end;
 				}
-				//setState(PARSING_JSON_IN_SUBTHREADS); //lets not spawn threads from the soon dying thread - seems to cause issues sometimes
 				shouldStartParsingInSubThreads = true;
 			}else{
 				ofLogError("ofxMtJsonParser") << "eventDescribeJsonStructure listener provided wrong data (objectArray IS NOT an OBJECT ARRAY!)!";
@@ -275,9 +274,8 @@ void ofxMtJsonParser::update(){
 			break;
 
 		case CHECKING_JSON:
-			if(shouldStartParsingInSubThreads){
+			if(shouldStartParsingInSubThreads.exchange(false)){
 				setState(PARSING_JSON_IN_SUBTHREADS);
-				shouldStartParsingInSubThreads = false;
 			}break;
 
 		case MERGE_THREAD_RESULTS:
@@ -323,6 +321,7 @@ vector<float> ofxMtJsonParser::getPerThreadProgress(){
 
 float ofxMtJsonParser::getTotalProgress(){
 	vector<float> ps = getPerThreadProgress();
+	if(ps.empty()) return state == FINISHED || state == MERGE_THREAD_RESULTS ? 1.0f : 0.0f;
 	float threadsP = 0.0f;
 	for(int i = 0; i < ps.size(); i++){ threadsP += ps[i]; }
 	return threadsP / ps.size();
